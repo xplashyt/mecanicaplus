@@ -1,0 +1,170 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: #7d8880;
+    /* Rayado tenue del esmalte de máquina: textura, no decoración. */
+    background-image: repeating-linear-gradient(
+      135deg,
+      rgba(19, 23, 20, 0.05) 0px,
+      rgba(19, 23, 20, 0.05) 1px,
+      transparent 1px,
+      transparent 7px
+    );
+    color: #131714;
+  }
+
+  :focus-visible {
+    outline: 3px solid #131714;
+    outline-offset: 2px;
+    /* El halo amarillo es el que se ve sobre cárter; el trazo oscuro, sobre esmalte. */
+    box-shadow: 0 0 0 5px rgba(255, 204, 0, 0.92);
+  }
+
+  ::selection {
+    background-color: #ffcc00;
+    color: #131714;
+  }
+}
+
+@layer utilities {
+  /* Chapa cortada: chaflán arriba-izquierda y abajo-derecha. */
+  .chaflan {
+    clip-path: polygon(
+      14px 0,
+      100% 0,
+      100% calc(100% - 14px),
+      calc(100% - 14px) 100%,
+      0 100%,
+      0 14px
+    );
+  }
+
+  .chaflan-sm {
+    clip-path: polygon(
+      8px 0,
+      100% 0,
+      100% calc(100% - 8px),
+      calc(100% - 8px) 100%,
+      0 100%,
+      0 8px
+    );
+  }
+
+  .chaflan-bandeja {
+    clip-path: polygon(0 20px, 20px 0, calc(100% - 20px) 0, 100% 20px, 100% 100%, 0 100%);
+  }
+
+  .dato-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ---- Coreografía de carga: apretar hasta el clic ---------------------------- */
+
+/* La aguja parte del cero de la escala y llega al valor especificado: el recorrido
+   (--x) es el mismo ancho que se ilumina en la escala. */
+@keyframes mp-apriete {
+  from {
+    transform: translateX(calc(var(--x, 0px) * -1));
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes mp-escala {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes mp-clic {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mp-placa {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mp-bandeja {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.anim-apriete {
+  /* fill-box para que el transform se mida dentro del SVG y no contra el lienzo. */
+  transform-box: fill-box;
+  animation: mp-apriete 700ms cubic-bezier(0.22, 0.9, 0.24, 1) both;
+}
+
+.anim-escala {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: mp-escala 700ms cubic-bezier(0.22, 0.9, 0.24, 1) both;
+}
+
+.anim-clic {
+  opacity: 0;
+  animation: mp-clic 180ms ease-out 700ms forwards;
+}
+
+.anim-placa {
+  opacity: 0;
+  animation: mp-placa 320ms ease-out both;
+}
+
+.anim-bandeja {
+  animation: mp-bandeja 220ms cubic-bezier(0.22, 0.9, 0.24, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-apriete {
+    animation: none;
+    transform: translateX(var(--x, 0px));
+  }
+
+  .anim-escala {
+    animation: none;
+    transform: none;
+  }
+
+  .anim-clic,
+  .anim-placa {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  .anim-bandeja {
+    animation: none;
+    transform: none;
+  }
+}
