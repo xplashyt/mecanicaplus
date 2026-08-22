@@ -16,7 +16,7 @@ export const PLANS: Plan[] = [
   {
     id: "mpv-inicio",
     name: "Rutina A — Fluidos, filtros y par de apriete",
-    priceCOP: 48900,
+    priceCOP: 2000,
     nivel: "Avanzado",
     modules: 6,
     minutos: 132,
@@ -61,7 +61,7 @@ export const PLANS: Plan[] = [
   {
     id: "mpv-pro",
     name: "Rutina C — Diagnóstico OBD-II y sistema eléctrico",
-    priceCOP: 89900,
+    priceCOP: 494900,
     nivel: "Experto",
     modules: 12,
     minutos: 288,
