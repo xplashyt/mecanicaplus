@@ -1,5 +1,6 @@
 import { Torquimetro } from "./Torquimetro";
 import { Tornillo } from "./Iconos";
+import { PLANS } from "@/lib/plans";
 
 const FICHA = [
   { rotulo: "Nivel", valor: "Avanzado a experto" },
@@ -33,9 +34,9 @@ export function Hero() {
             className="anim-placa mt-6 max-w-xl font-cuerpo text-base font-medium leading-relaxed text-tinta sm:text-lg"
             style={{ animationDelay: "80ms" }}
           >
-            Tres rutinas de servicio para tu moto y tu carro. Qué se revisa, con qué
-            instrumento, cada cuántos kilómetros y a cuántos newton-metro se aprieta.
-            Nada de “ajustar hasta que trabe”.
+            {PLANS.length} rutinas de servicio para tu moto y tu carro. Qué se revisa,
+            con qué instrumento, cada cuántos kilómetros y a cuántos newton-metro se
+            aprieta. Nada de “ajustar hasta que trabe”.
           </p>
 
           <div

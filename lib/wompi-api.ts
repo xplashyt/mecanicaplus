@@ -1,4 +1,5 @@
 import { wompiBaseUrl } from "./wompi-env";
+import { clasificarErrorPasarela, type CodigoErrorPago } from "./payment-errors";
 
 /** SERVIDOR únicamente: todo lo de aquí usa la llave privada. */
 
@@ -18,6 +19,21 @@ function llaves(): { publica: string; privada: string; base: string } {
   return { publica, privada, base: wompiBaseUrl(publica) };
 }
 
+/** Falla de la pasarela ya clasificada (red caída, bloqueo de seguridad, Wompi caído...). */
+export class ErrorPasarela extends Error {
+  readonly codigo: CodigoErrorPago;
+  constructor(codigo: CodigoErrorPago, mensaje: string) {
+    super(mensaje);
+    this.name = "ErrorPasarela";
+    this.codigo = codigo;
+  }
+}
+
+function lanzarFallaPasarela(falla: Parameters<typeof clasificarErrorPasarela>[0]): never {
+  const clasificado = clasificarErrorPasarela(falla);
+  throw new ErrorPasarela(clasificado.codigo, `${clasificado.mensaje} ${clasificado.consejo ?? ""}`.trim());
+}
+
 export interface TokensDeAceptacion {
   acceptanceToken: string;
   acceptanceUrl: string;
@@ -31,10 +47,23 @@ export interface TokensDeAceptacion {
  */
 export async function getAcceptanceTokens(): Promise<TokensDeAceptacion> {
   const { publica, base } = llaves();
-  const respuesta = await fetch(`${base}/merchants/${publica}`, {
-    cache: "no-store",
-  });
-  const cuerpo = (await respuesta.json()) as {
+
+  let respuesta: Response;
+  try {
+    respuesta = await fetch(`${base}/merchants/${publica}`, { cache: "no-store" });
+  } catch (error) {
+    console.error("No se pudo contactar a Wompi (merchants):", error);
+    lanzarFallaPasarela({ redCaida: true });
+  }
+
+  const crudo = await respuesta.text();
+
+  if (!respuesta.ok) {
+    console.error("Wompi /merchants respondió", respuesta.status, crudo);
+    lanzarFallaPasarela({ httpStatus: respuesta.status });
+  }
+
+  let cuerpo: {
     data?: {
       presigned_acceptance?: { acceptance_token?: string; permalink?: string };
       presigned_personal_data_auth?: {
@@ -43,10 +72,11 @@ export async function getAcceptanceTokens(): Promise<TokensDeAceptacion> {
       };
     };
   };
-
-  if (!respuesta.ok) {
-    console.error("Wompi /merchants respondió", respuesta.status, cuerpo);
-    throw new Error("No se pudieron obtener los contratos de Wompi.");
+  try {
+    cuerpo = JSON.parse(crudo);
+  } catch {
+    console.error("Wompi /merchants no devolvió JSON válido:", crudo.slice(0, 500));
+    lanzarFallaPasarela({ respuestaNoJson: true });
   }
 
   const aceptacion = cuerpo.data?.presigned_acceptance;
@@ -83,6 +113,13 @@ export type MetodoWompi =
 export interface TransaccionCreada {
   id: string;
   status: string;
+  /**
+   * Wompi explica aquí por qué una transacción quedó en ERROR o DECLINED ("La
+   * tarjeta usada no es admitida para el ambiente Sandbox", "Fondos insuficientes").
+   * Se arrastra hasta la pantalla del comprador: sin él, un ERROR no se puede
+   * diagnosticar sin entrar al panel.
+   */
+  statusMessage: string | null;
 }
 
 export async function createTransaction(entrada: {
@@ -98,30 +135,43 @@ export async function createTransaction(entrada: {
 }): Promise<TransaccionCreada> {
   const { privada, base } = llaves();
 
-  const respuesta = await fetch(`${base}/transactions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${privada}`,
-    },
-    cache: "no-store",
-    body: JSON.stringify({
-      amount_in_cents: entrada.amountInCents,
-      currency: entrada.currency,
-      customer_email: entrada.customerEmail,
-      reference: entrada.reference,
-      signature: entrada.signature,
-      acceptance_token: entrada.acceptanceToken,
-      accept_personal_auth: entrada.personalDataToken,
-      payment_method: entrada.paymentMethod,
-      customer_data: { full_name: entrada.fullName },
-    }),
-  });
+  let respuesta: Response;
+  try {
+    respuesta = await fetch(`${base}/transactions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${privada}`,
+      },
+      cache: "no-store",
+      body: JSON.stringify({
+        amount_in_cents: entrada.amountInCents,
+        currency: entrada.currency,
+        customer_email: entrada.customerEmail,
+        reference: entrada.reference,
+        signature: entrada.signature,
+        acceptance_token: entrada.acceptanceToken,
+        accept_personal_auth: entrada.personalDataToken,
+        payment_method: entrada.paymentMethod,
+        customer_data: { full_name: entrada.fullName },
+      }),
+    });
+  } catch (error) {
+    console.error("No se pudo contactar a Wompi (transactions):", error);
+    lanzarFallaPasarela({ redCaida: true });
+  }
 
-  const cuerpo = (await respuesta.json()) as {
-    data?: { id?: string; status?: string };
-    error?: unknown;
+  const crudo = await respuesta.text();
+  let cuerpo: {
+    data?: { id?: string; status?: string; status_message?: string | null };
+    error?: { type?: string } & Record<string, unknown>;
   };
+  try {
+    cuerpo = JSON.parse(crudo);
+  } catch {
+    console.error(`Wompi /transactions no devolvió JSON válido (status ${respuesta.status}):`, crudo.slice(0, 500));
+    lanzarFallaPasarela({ httpStatus: respuesta.status, respuestaNoJson: true });
+  }
 
   if (!respuesta.ok || !cuerpo.data?.id || !cuerpo.data.status) {
     console.error(
@@ -129,29 +179,58 @@ export async function createTransaction(entrada: {
       respuesta.status,
       JSON.stringify(cuerpo),
     );
+
+    // Un mensaje de validación de Wompi (token vencido, firma inválida...) se
+    // conserva tal cual: es información concreta sobre lo que falló en la
+    // solicitud. Si no hay uno, la falla es de la pasarela —bloqueo de
+    // seguridad, sobrecarga, configuración— y se clasifica por el status HTTP.
     const hojas = mensajesDeError(cuerpo);
-    throw new ErrorDeWompi(
-      hojas.length > 0 ? hojas : ["Wompi no aceptó la transacción."],
-    );
+    if (hojas.length > 0) {
+      throw new ErrorDeWompi(hojas);
+    }
+
+    lanzarFallaPasarela({ httpStatus: respuesta.status, wompiErrorType: cuerpo.error?.type ?? null });
   }
 
-  return { id: cuerpo.data.id, status: cuerpo.data.status };
+  return {
+    id: cuerpo.data.id,
+    status: cuerpo.data.status,
+    statusMessage: cuerpo.data.status_message ?? null,
+  };
 }
 
 export async function getTransaction(id: string): Promise<TransaccionCreada> {
   const { privada, base } = llaves();
-  const respuesta = await fetch(`${base}/transactions/${id}`, {
-    headers: { Authorization: `Bearer ${privada}` },
-    cache: "no-store",
-  });
-  const cuerpo = (await respuesta.json()) as {
-    data?: { id?: string; status?: string };
-  };
+
+  let respuesta: Response;
+  try {
+    respuesta = await fetch(`${base}/transactions/${id}`, {
+      headers: { Authorization: `Bearer ${privada}` },
+      cache: "no-store",
+    });
+  } catch (error) {
+    console.error("No se pudo contactar a Wompi (consulta de transacción):", error);
+    throw new Error("No se pudo consultar el estado de la transacción.");
+  }
+
+  const crudo = await respuesta.text();
+  let cuerpo: { data?: { id?: string; status?: string; status_message?: string | null } };
+  try {
+    cuerpo = JSON.parse(crudo);
+  } catch {
+    console.error(`Wompi /transactions/{id} no devolvió JSON válido:`, crudo.slice(0, 500));
+    throw new Error("No se pudo consultar el estado de la transacción.");
+  }
+
   if (!respuesta.ok || !cuerpo.data?.status) {
     console.error("Wompi /transactions/{id} respondió", respuesta.status, cuerpo);
     throw new Error("No se pudo consultar el estado de la transacción.");
   }
-  return { id: cuerpo.data.id ?? id, status: cuerpo.data.status };
+  return {
+    id: cuerpo.data.id ?? id,
+    status: cuerpo.data.status,
+    statusMessage: cuerpo.data.status_message ?? null,
+  };
 }
 
 export class ErrorDeWompi extends Error {

@@ -47,7 +47,7 @@ const PREGUNTAS = [
   {
     pregunta: "¿Qué herramienta necesito para seguir las rutinas?",
     respuesta:
-      "Para la Rutina A basta un juego de llaves, un torquímetro y recipiente de drenaje. La B añade pie de rey y galga de espesores. La C necesita multímetro y un escáner OBD-II de los económicos. En cada módulo se dice qué se puede hacer sin la herramienta y qué no se debe intentar sin ella.",
+      "Depende de la rutina: las más económicas piden herramienta básica (llaves, torquímetro, recipiente de drenaje) y algunas suman lo justo para su tema, como embudo de purga o fusibles de repuesto. Frenos y suspensión piden además pie de rey y galga de espesores. El diagnóstico con datos en vivo necesita multímetro y un escáner OBD-II de los económicos. Cada tarjeta dice la \"herramienta mínima\" exacta de esa rutina, y en cada módulo se dice qué se puede hacer sin ella y qué no se debe intentar sin ella.",
   },
   {
     pregunta: "¿Es suscripción?",

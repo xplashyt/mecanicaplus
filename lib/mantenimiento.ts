@@ -101,6 +101,12 @@ export const FILAS_MANTENIMIENTO: FilaMantenimiento[] = [
     moto: "Alineación de piñón y corona con cada ajuste de cadena",
     dato: "El desgaste irregular de la llanta es el síntoma: por dentro, por fuera o en dientes de sierra. Cada patrón apunta a una causa distinta.",
   },
+  {
+    punto: "Escape y catalizador",
+    carro: "Revisar cada 20.000 km o ante ruido u olor nuevo",
+    moto: "Revisar cada 10.000 km o ante ruido nuevo",
+    dato: "Una fuga se ubica por sonido con el motor frío y las manos lejos del tubo. El catalizador no se perfora ni se retira: además de ilegal, dispara el código de la sonda de oxígeno.",
+  },
 ];
 
 export interface LecturaMultimetro {

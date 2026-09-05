@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { CORREO_CONTACTO, HORAS_DE_ENTREGA } from "@/lib/contacto";
 import { buildReference } from "@/lib/orders";
+import { clasificarRechazo } from "@/lib/payment-errors";
 import { formatCOP, type Plan } from "@/lib/plans";
 import {
   expiracionValida,
@@ -127,14 +128,15 @@ export function CheckoutPanel({
       }
       fetch(`/api/wompi/status/${transaccionId}`, { cache: "no-store" })
         .then((respuesta) => (respuesta.ok ? respuesta.json() : null))
-        .then((datos: { status?: string } | null) => {
+        .then((datos: { status?: string; message?: string | null } | null) => {
           if (!vivo || !datos?.status) return;
           if (datos.status === "APPROVED") {
             setFase("aprobado");
           } else if (datos.status !== "PENDING") {
-            setErrores([
-              "La transacción quedó en " + datos.status + " y no se cobró nada.",
-            ]);
+            // El status_message de Wompi es el que de verdad explica el fallo,
+            // pero se traduce a un mensaje claro en vez de mostrarlo crudo.
+            const clasificado = clasificarRechazo(datos.message);
+            setErrores([`${clasificado.mensaje} ${clasificado.consejo ?? ""}`.trim()]);
             setFase("rechazado");
           }
         })
@@ -199,6 +201,7 @@ export function CheckoutPanel({
       const datos = (await respuesta.json()) as {
         id?: string;
         status?: string;
+        message?: string | null;
         errores?: string[];
       };
 
@@ -217,14 +220,17 @@ export function CheckoutPanel({
       if (datos.status === "APPROVED") {
         setFase("aprobado");
       } else if (datos.status !== "PENDING") {
-        setErrores(["El pago no fue aprobado y no se cobró nada."]);
+        const clasificado = clasificarRechazo(datos.message);
+        setErrores([`${clasificado.mensaje} ${clasificado.consejo ?? ""}`.trim()]);
         setFase("rechazado");
       }
     } catch (error) {
       setErrores([
-        error instanceof Error
-          ? error.message
-          : "Algo se atravesó procesando el pago.",
+        error instanceof TypeError
+          ? "No pudimos conectar con el servidor. Revisa tu conexión a internet e intenta de nuevo."
+          : error instanceof Error
+            ? error.message
+            : "Algo se atravesó procesando el pago.",
       ]);
       setFase("form");
     }
