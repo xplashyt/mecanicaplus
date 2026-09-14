@@ -25,7 +25,7 @@ export function TrustBar({ planes }: { planes: Plan[] }) {
       Icono: IconoEscaner,
       cifra: `${puntos} puntos`,
       texto:
-        "De revisión listados uno por uno, con su intervalo, su medida y su criterio de descarte.",
+        "De revisión en el catálogo. Algunas rutinas amplían contenido de otras; revisa su alcance antes de elegir.",
     },
   ];
 

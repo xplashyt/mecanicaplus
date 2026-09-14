@@ -19,7 +19,7 @@ const PASOS = [
     Icono: IconoTorquimetro,
     titulo: "Abres la orden",
     texto:
-      "Eliges la rutina, pones tu nombre y tu correo, y pagas con tarjeta o Nequi sin salir de esta página.",
+      "Eliges la rutina, pones tu nombre y tu correo, y pagas con tarjeta sin salir de esta página.",
   },
   {
     Icono: IconoEtiqueta,
@@ -30,14 +30,14 @@ const PASOS = [
   {
     Icono: IconoEscaner,
     titulo: "Llega el acceso",
-    texto: `En menos de ${HORAS_DE_ENTREGA} horas te llega al correo el acceso a los videos y la hoja de servicio para imprimir. Si no llega, escribes a ${CORREO_CONTACTO} con la referencia.`,
+    texto: `Dentro de ${HORAS_DE_ENTREGA} horas, el vendedor se comunicará personalmente al correo que registraste para coordinar la entrega de los videos y la hoja de servicio. Si no hay contacto, escribe a ${CORREO_CONTACTO} con la referencia.`,
   },
 ];
 
 const PREGUNTAS = [
   {
     pregunta: "Pagué y no me llega el acceso. ¿Qué hago?",
-    respuesta: `Escríbenos a ${CORREO_CONTACTO} con la referencia de tu orden (la que aparece en la pantalla de pago aprobado) o con el comprobante del banco. La entrega es manual y ese correo es el único canal de soporte: lo contesta quien grabó los videos.`,
+    respuesta: `Escríbenos a ${CORREO_CONTACTO} con la referencia de tu orden (la que aparece en la pantalla de pago aprobado) o con el comprobante del banco. La entrega es manual y ese correo es el único canal de soporte: lo atiende el vendedor.`,
   },
   {
     pregunta: "¿Es para moto o para carro?",
@@ -55,9 +55,9 @@ const PREGUNTAS = [
       "No. Cada rutina es un pago único y el acceso queda. No hay renovación, ni cobro mensual, ni cargo automático.",
   },
   {
-    pregunta: "¿Puedo pagar con PSE o transferencia?",
+    pregunta: "¿Cómo puedo pagar?",
     respuesta:
-      "No. Solo tarjeta y Nequi. PSE obliga a salir a la página del banco y volver, y ese salto es justo donde se pierden los pagos y las órdenes quedan a medias.",
+      "El pago en esta página es únicamente con tarjeta, procesado por Wompi. Escribe tu correo una sola vez: el vendedor lo usará para coordinar contigo la entrega.",
   },
   {
     pregunta: "¿Esto reemplaza ir al taller?",
@@ -97,7 +97,7 @@ export default function Pagina() {
 
           <div className="mt-8 grid items-start gap-6 lg:grid-cols-3">
             {PLANS.map((plan) => (
-              <div key={plan.id} className="min-w-0">
+              <div key={plan.id} className={`min-w-0 ${plan.popular || plan.puntos === maxPuntos ? "lg:col-span-2" : ""}`}>
                 <PlanCard
                   plan={plan}
                   maxPuntos={maxPuntos}

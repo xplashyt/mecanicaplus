@@ -13,7 +13,7 @@ export function Hero() {
   return (
     <section id="top" className="mx-auto max-w-taller px-4 pb-14 pt-10 sm:px-6 sm:pt-14">
       <div className="grid gap-10 lg:grid-cols-12 lg:gap-8">
-        <div className="lg:col-span-7 lg:pr-6">
+        <div className="min-w-0 lg:col-span-7 lg:pr-6">
           <p className="anim-placa font-dato text-[0.72rem] font-semibold uppercase tracking-[0.24em] text-tinta">
             Mantenimiento preventivo · moto y carro
           </p>
@@ -21,12 +21,12 @@ export function Hero() {
           <h1 className="anim-placa mt-4 font-stencil text-[2.15rem] uppercase leading-[0.95] tracking-tight text-tinta sm:text-5xl lg:text-[3.9rem]">
             El mantenimiento
             <br />
-            se mide.
+            empieza con
             <br />
             {/* inline-block con su propio interlineado: si hereda el 0.95 del titular,
                 el bloque oscuro se le monta encima a la línea de arriba. */}
             <span className="mt-3 inline-block bg-carter px-2 leading-[1.15] text-torque">
-              No se estima.
+              una medida.
             </span>
           </h1>
 
@@ -36,7 +36,7 @@ export function Hero() {
           >
             {PLANS.length} rutinas de servicio para tu moto y tu carro. Qué se revisa,
             con qué instrumento, cada cuántos kilómetros y a cuántos newton-metro se
-            aprieta. Nada de “ajustar hasta que trabe”.
+            aprieta. Para quienes ya usan herramientas y quieren revisar con el manual al lado.
           </p>
 
           <div

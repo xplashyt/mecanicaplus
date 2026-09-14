@@ -148,7 +148,7 @@
 @media (prefers-reduced-motion: reduce) {
   .anim-apriete {
     animation: none;
-    transform: translateX(var(--x, 0px));
+    transform: none;
   }
 
   .anim-escala {
@@ -168,3 +168,7 @@
     transform: none;
   }
 }
+
+html { scroll-padding-top: 90px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+@media print { body { background: white; color: black; } body > div[role="dialog"], header, footer, main > :not(#hoja), .no-print { display: none !important; } #hoja { padding: 0; max-width: none; } #hoja .overflow-x-auto { overflow: visible; } #hoja table { min-width: 0; } #hoja .chaflan { clip-path: none; } #hoja a { color: black; } #hoja tr { break-inside: avoid; } }

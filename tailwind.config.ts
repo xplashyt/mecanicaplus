@@ -27,6 +27,12 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        "check-bg": "#E9EAE4",
+        "check-paper": "#FFFFFF",
+        "check-ink": "#131714",
+        "check-muted": "#465149",
+        "check-line": "#7D8880",
+        "check-accent": "#7A1E10",
         esmalte: "#7D8880",
         esmalteAlto: "#8C968E",
         esmalteBajo: "#6E7A73",
@@ -42,7 +48,8 @@ const config: Config = {
       fontFamily: {
         stencil: ["var(--fuente-stencil)", "sans-serif"],
         dato: ["var(--fuente-dato)", "monospace"],
-        cuerpo: ["var(--fuente-cuerpo)", "sans-serif"],
+        cuerpo: ["Arial", "sans-serif"],
+        datos: ["var(--fuente-dato)", "monospace"],
       },
       borderRadius: {
         none: "0",

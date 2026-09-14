@@ -1,787 +1,258 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
+import { type Plan, formatCOP } from "@/lib/plans";
 import { CORREO_CONTACTO, HORAS_DE_ENTREGA } from "@/lib/contacto";
 import { buildReference } from "@/lib/orders";
-import { clasificarRechazo } from "@/lib/payment-errors";
-import { formatCOP, type Plan } from "@/lib/plans";
-import {
-  expiracionValida,
-  formatearExpiracion,
-  formatearTarjeta,
-  soloDigitos,
-  tokenizeCard,
-} from "@/lib/wompi-client";
-import {
-  IconoAdvertencia,
-  IconoCelular,
-  IconoCerrar,
-  IconoEtiqueta,
-  IconoTarjeta,
-  Tornillo,
-} from "./Iconos";
+import { formatCard, formatExpiry, tokenizeCard, validExpiry } from "@/lib/wompi-client";
+import { PaymentError, rejectionInfo } from "@/lib/payment-errors";
 
-type Fase = "form" | "procesando" | "aprobado" | "rechazado" | "expirado";
-type Metodo = "CARD" | "NEQUI";
+type Phase = "form" | "procesando" | "aprobado" | "rechazado" | "expirado";
+interface Receipt { reference: string; id?: string; email: string; }
+interface Result { id?: string; status?: string; status_message?: string | null; details?: string[]; error?: string; uncertain?: boolean; }
+interface Props { plan: Plan; onClose?: () => void; onCerrar?: () => void; }
+const pending = new Map<string, Receipt>();
 
-const CUOTAS = [1, 2, 3, 6, 12, 24, 36];
-const LIMITE_SONDEO_MS = 5 * 60 * 1000;
-
-const CORREO_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
-function reloj(segundos: number): string {
-  const m = Math.floor(segundos / 60);
-  const s = segundos % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-export function CheckoutPanel({
-  plan,
-  onCerrar,
-}: {
-  plan: Plan;
-  onCerrar: () => void;
-}) {
-  const [fase, setFase] = useState<Fase>("form");
-  const [metodo, setMetodo] = useState<Metodo>("CARD");
-  const [nombre, setNombre] = useState("");
-  const [correo, setCorreo] = useState("");
-  const [correoConfirma, setCorreoConfirma] = useState("");
-  const [terminos, setTerminos] = useState(false);
-  const [tarjeta, setTarjeta] = useState("");
-  const [expiracion, setExpiracion] = useState("");
+export function CheckoutPanel({ plan, onClose, onCerrar }: Props) {
+  const close = onClose ?? onCerrar;
+  const [portal, setPortal] = useState<HTMLElement | null>(null);
+  const [phase, setPhase] = useState<Phase>("form");
+  const [email, setEmail] = useState("");
+  const [holder, setHolder] = useState("");
+  const [number, setNumber] = useState("");
+  const [expiry, setExpiry] = useState("");
   const [cvc, setCvc] = useState("");
-  const [cuotas, setCuotas] = useState(1);
-  const [celular, setCelular] = useState("");
-  const [errores, setErrores] = useState<string[]>([]);
-  const [transaccionId, setTransaccionId] = useState<string | null>(null);
-  const [segundos, setSegundos] = useState(0);
-  const [copiada, setCopiada] = useState(false);
-  const [contratos, setContratos] = useState<{
-    acceptanceUrl: string;
-    personalDataUrl: string;
-  } | null>(null);
+  const [accepted, setAccepted] = useState(false);
+  const [contracts, setContracts] = useState<{ terms: string; personalData: string } | null>(null);
+  const [contractsError, setContractsError] = useState("");
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [copyLabel, setCopyLabel] = useState("Copiar referencia");
+  const [checking, setChecking] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
+  const alive = useRef(false);
+  const busy = useRef(false);
+  const controller = useRef<AbortController | null>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const storageKey = `wompi-pending-${plan.id}`;
 
-  // La referencia se arma una sola vez, al abrir la orden.
-  const [referencia] = useState(() => buildReference(plan.id, Date.now()));
+  const savePending = useCallback((value: Receipt | null) => {
+    if (value) pending.set(plan.id, value); else pending.delete(plan.id);
+    // Solo referencia, id y correo; nunca se conserva la tarjeta ni el token.
+    try { if (value) sessionStorage.setItem(storageKey, JSON.stringify(value)); else sessionStorage.removeItem(storageKey); } catch { /* El estado en memoria sigue disponible si el navegador bloquea el almacenamiento. */ }
+  }, [plan.id, storageKey]);
 
-  const primerCampo = useRef<HTMLInputElement | null>(null);
+  const receive = useCallback((data: Result) => {
+    setResult(data);
+    if (data.status === "APPROVED") { savePending(null); setPhase("aprobado"); }
+    else if (["DECLINED", "ERROR", "VOIDED"].includes(data.status ?? "")) { savePending(null); setPhase("rechazado"); }
+    else if (data.status === "PENDING") setPhase("procesando");
+    else setPhase("expirado");
+  }, [savePending]);
 
   useEffect(() => {
-    primerCampo.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const previo = document.body.style.overflow;
+    alive.current = true;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const background = Array.from(document.body.children).filter((node): node is HTMLElement => node instanceof HTMLElement && node !== host);
+    const inertBefore = background.map((node) => node.inert);
+    background.forEach((node) => { node.inert = true; });
     document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previo;
-    };
-  }, []);
-
-  useEffect(() => {
-    function alTeclado(evento: KeyboardEvent) {
-      if (evento.key === "Escape") onCerrar();
+    setPortal(host);
+    let saved = pending.get(plan.id);
+    try { const raw = sessionStorage.getItem(storageKey); if (raw) saved = JSON.parse(raw) as Receipt; } catch { /* Recupera el estado en memoria. */ }
+    if (saved?.reference && typeof saved.email === "string") {
+      setReceipt(saved); setEmail(saved.email); setPhase(saved.id ? "procesando" : "expirado");
     }
-    window.addEventListener("keydown", alTeclado);
-    return () => window.removeEventListener("keydown", alTeclado);
-  }, [onCerrar]);
+    function keyboard(event: KeyboardEvent) {
+      if (event.key === "Escape") { event.preventDefault(); closeRef.current?.(); }
+      if (event.key !== "Tab") return;
+      const fields = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]') ?? []).filter((node) => node.getClientRects().length);
+      const first = fields[0]; const last = fields[fields.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+    document.addEventListener("keydown", keyboard);
+    return () => {
+      alive.current = false; controller.current?.abort();
+      document.removeEventListener("keydown", keyboard);
+      background.forEach((node, index) => { node.inert = inertBefore[index]; });
+      document.body.style.overflow = previousOverflow;
+      host.remove(); previousFocus?.focus({ preventScroll: true });
+    };
+  }, [plan.id, storageKey]);
+
+  useEffect(() => { if (portal && phase === "form") emailInput.current?.focus(); }, [portal, phase]);
+  useEffect(() => { if (portal && phase !== "form") dialog.current?.focus(); }, [portal, phase]);
 
   useEffect(() => {
-    let vivo = true;
-    fetch("/api/wompi/acceptance", { cache: "no-store" })
-      .then((respuesta) => (respuesta.ok ? respuesta.json() : null))
-      .then((datos: { acceptanceUrl?: string; personalDataUrl?: string } | null) => {
-        if (!vivo || !datos?.acceptanceUrl || !datos.personalDataUrl) return;
-        setContratos({
-          acceptanceUrl: datos.acceptanceUrl,
-          personalDataUrl: datos.personalDataUrl,
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      vivo = false;
-    };
+    const abort = new AbortController();
+    fetch("/api/wompi/acceptance", { cache: "no-store", signal: abort.signal })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data.terms || !data.personalData) throw new Error(data.error || "No se pudieron cargar los contratos de Wompi.");
+        if (!abort.signal.aborted) setContracts(data);
+      }).catch((error: unknown) => { if (!abort.signal.aborted) setContractsError(error instanceof Error ? error.message : "No se pudieron cargar los contratos de Wompi."); });
+    return () => abort.abort();
   }, []);
 
-  /**
-   * El estado que ve el navegador es cosmético: la verdad la pone el webhook. Por eso
-   * al agotarse el sondeo no se dice "falló", y por eso muere si se cierra la bandeja.
-   */
   useEffect(() => {
-    if (fase !== "procesando" || !transaccionId) return;
+    if (phase !== "procesando") return;
+    const start = Date.now();
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [phase]);
 
-    let vivo = true;
-    const inicio = Date.now();
+  useEffect(() => {
+    if (phase !== "procesando" || !receipt?.id) return;
+    let active = true;
+    const abort = new AbortController();
+    const end = Date.now() + 300000;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = setTimeout(() => { if (active) { active = false; abort.abort(); clearTimeout(timer); setPhase("expirado"); } }, 300000);
+    async function poll() {
+      try {
+        const response = await fetch(`/api/wompi/status/${encodeURIComponent(receipt!.id!)}?reference=${encodeURIComponent(receipt!.reference)}`, { cache: "no-store", signal: abort.signal });
+        const data: Result = await response.json();
+        if (!active) return;
+        if (response.ok && data.status && data.status !== "PENDING") { receive(data); return; }
+      } catch { /* Un fallo de consulta no cambia un pago pendiente a rechazado. */ }
+      if (active && Date.now() < end) timer = setTimeout(poll, 2500);
+    }
+    timer = setTimeout(poll, 2500);
+    return () => { active = false; clearTimeout(timer); clearTimeout(deadline); abort.abort(); };
+  }, [phase, receipt, receive]);
 
-    const cronometro = window.setInterval(() => {
-      if (!vivo) return;
-      setSegundos(Math.floor((Date.now() - inicio) / 1000));
-    }, 1000);
+  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && holder.trim().length >= 3 && /^\d{13,19}$/.test(number.replace(/\s/g, "")) && validExpiry(expiry) && /^\d{3,4}$/.test(cvc) && accepted && Boolean(contracts);
 
-    const sondeo = window.setInterval(() => {
-      if (!vivo) return;
-      if (Date.now() - inicio > LIMITE_SONDEO_MS) {
-        setFase("expirado");
-        return;
-      }
-      fetch(`/api/wompi/status/${transaccionId}`, { cache: "no-store" })
-        .then((respuesta) => (respuesta.ok ? respuesta.json() : null))
-        .then((datos: { status?: string; message?: string | null } | null) => {
-          if (!vivo || !datos?.status) return;
-          if (datos.status === "APPROVED") {
-            setFase("aprobado");
-          } else if (datos.status !== "PENDING") {
-            // El status_message de Wompi es el que de verdad explica el fallo,
-            // pero se traduce a un mensaje claro en vez de mostrarlo crudo.
-            const clasificado = clasificarRechazo(datos.message);
-            setErrores([`${clasificado.mensaje} ${clasificado.consejo ?? ""}`.trim()]);
-            setFase("rechazado");
-          }
-        })
-        .catch(() => undefined);
-    }, 2500);
-
-    return () => {
-      vivo = false;
-      window.clearInterval(cronometro);
-      window.clearInterval(sondeo);
-    };
-  }, [fase, transaccionId]);
-
-  const correoOk = CORREO_VALIDO.test(correo.trim());
-  const correosIguales =
-    correo.trim().toLowerCase() === correoConfirma.trim().toLowerCase();
-  const datosOk =
-    nombre.trim().length >= 3 && correoOk && correosIguales && terminos;
-  const tarjetaOk =
-    soloDigitos(tarjeta).length >= 13 &&
-    expiracionValida(expiracion) &&
-    soloDigitos(cvc).length >= 3;
-  const nequiOk = /^3\d{9}$/.test(celular);
-  const puedePagar = datosOk && (metodo === "CARD" ? tarjetaOk : nequiOk);
-
-  async function pagar(evento: React.FormEvent) {
-    evento.preventDefault();
-    if (!puedePagar) return;
-
-    setErrores([]);
-    setSegundos(0);
-    setFase("procesando");
-
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!valid || busy.current) return;
+    busy.current = true;
+    setResult(null); setElapsed(0); setPhase("procesando");
+    const current: Receipt = { reference: buildReference(plan.id), email: email.trim() };
+    setReceipt(current);
+    const abort = new AbortController(); controller.current = abort;
+    const timeout = setTimeout(() => abort.abort(), 35000);
+    let sent = false;
     try {
-      let token: string | undefined;
-      if (metodo === "CARD") {
-        // La tarjeta se tokeniza aquí, en el navegador: el número y el CVC no pasan
-        // por nuestro servidor ni por nuestros logs.
-        token = await tokenizeCard({
-          numero: tarjeta,
-          cvc,
-          expiracion,
-          titular: nombre,
-        });
-      }
-
-      const respuesta = await fetch("/api/wompi/pay", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          reference: referencia,
-          name: nombre.trim(),
-          email: correo.trim(),
-          acceptedTerms: terminos,
-          method: metodo,
-          token,
-          installments: cuotas,
-          phone: celular,
-        }),
+      const [month, year] = expiry.split("/");
+      const token = await tokenizeCard({ number: number.replace(/\s/g, ""), month, year, cvc, holder: holder.trim() }, abort.signal);
+      if (!alive.current) return;
+      setNumber(""); setCvc("");
+      sent = true; savePending(current);
+      const response = await fetch("/api/wompi/pay", {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
+        body: JSON.stringify({ reference: current.reference, token, email: current.email, holder: holder.trim(), acceptedTerms: accepted }),
       });
-
-      const datos = (await respuesta.json()) as {
-        id?: string;
-        status?: string;
-        message?: string | null;
-        errores?: string[];
-      };
-
-      if (!respuesta.ok || !datos.id || !datos.status) {
-        setErrores(
-          datos.errores && datos.errores.length > 0
-            ? datos.errores
-            : ["No se pudo crear la transacción."],
-        );
-        setFase("form");
-        return;
-      }
-
-      setTransaccionId(datos.id);
-
-      if (datos.status === "APPROVED") {
-        setFase("aprobado");
-      } else if (datos.status !== "PENDING") {
-        const clasificado = clasificarRechazo(datos.message);
-        setErrores([`${clasificado.mensaje} ${clasificado.consejo ?? ""}`.trim()]);
-        setFase("rechazado");
-      }
+      const data: Result = await response.json();
+      if (!response.ok) throw new PaymentError(data.error || "No se pudo confirmar el resultado del intento.", data.details, data.uncertain ?? true);
+      if (!data.id || !data.status) throw new PaymentError("La respuesta no permite confirmar el pago.", [], true);
+      current.id = data.id; savePending(current);
+      if (!alive.current) return;
+      setReceipt({ ...current }); receive(data);
     } catch (error) {
-      setErrores([
-        error instanceof TypeError
-          ? "No pudimos conectar con el servidor. Revisa tu conexión a internet e intenta de nuevo."
-          : error instanceof Error
-            ? error.message
-            : "Algo se atravesó procesando el pago.",
-      ]);
-      setFase("form");
-    }
+      const uncertain = error instanceof PaymentError ? error.uncertain : sent;
+      if (!uncertain) savePending(null);
+      if (!alive.current) return;
+      setResult({ error: error instanceof Error ? error.message : "No se pudo confirmar el resultado del intento.", details: error instanceof PaymentError ? error.details : [], uncertain });
+      setPhase(uncertain ? "expirado" : "rechazado");
+    } finally { clearTimeout(timeout); busy.current = false; }
   }
 
-  async function copiarReferencia() {
+  async function checkAgain() {
+    if (!receipt?.id || checking) return;
+    setChecking(true);
+    const abort = new AbortController(); controller.current = abort;
+    const timeout = setTimeout(() => abort.abort(), 15000);
     try {
-      await navigator.clipboard.writeText(referencia);
-      setCopiada(true);
-    } catch {
-      setCopiada(false);
-    }
+      const response = await fetch(`/api/wompi/status/${encodeURIComponent(receipt.id)}?reference=${encodeURIComponent(receipt.reference)}`, { cache: "no-store", signal: abort.signal });
+      const data: Result = await response.json();
+      if (!response.ok) throw new Error(data.error || "No se pudo consultar el estado.");
+      if (alive.current) receive(data);
+    } catch { if (alive.current) setResult({ error: "No se pudo confirmar el estado. Conserva la referencia y consulta con soporte antes de repetir el pago." }); }
+    finally { clearTimeout(timeout); if (alive.current) setChecking(false); }
   }
 
-  const asunto = encodeURIComponent(`Acceso ${referencia}`);
-
-  return (
-    <div className="fixed inset-0 z-50">
-      <div
-        className="absolute inset-0 bg-tinta/75"
-        onClick={onCerrar}
-        aria-hidden="true"
-      />
-
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="titulo-orden"
-        className="chaflan-bandeja anim-bandeja absolute inset-x-0 bottom-0 max-h-[94vh] overflow-y-auto border-t-4 border-torque bg-carter text-chapa"
-      >
-        <div className="mx-auto max-w-taller px-4 pb-8 pt-5 sm:px-6">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-esmalteBajo/40 pb-4">
+  const support = `mailto:${CORREO_CONTACTO}?subject=${encodeURIComponent(`Consulta de pago ${receipt?.reference ?? plan.name}`)}`;
+  const rejection = rejectionInfo(result?.status_message, result?.status);
+  const field = "mt-2 w-full min-w-0 rounded-md border border-check-line bg-check-paper px-3 py-3 font-datos text-base text-check-ink placeholder:text-check-muted";
+  if (!portal) return null;
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-end bg-check-ink/50">
+      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="checkout-title" className="max-h-[92dvh] w-full overflow-y-auto overscroll-contain chaflan-bandeja border-t-4 border-check-accent bg-check-bg text-check-ink">
+        <div className="mx-auto max-w-4xl px-5 py-6 sm:px-10 sm:py-8">
+          <div className="flex items-start justify-between gap-4 border-b border-check-line pb-5">
             <div className="min-w-0">
-              <p className="font-dato text-[0.62rem] uppercase tracking-[0.2em] text-humo">
-                Bandeja de trabajo · {plan.nivel}
-              </p>
-              <h2
-                id="titulo-orden"
-                className="mt-1 font-stencil text-lg uppercase leading-tight tracking-[0.08em] text-torque sm:text-xl"
-              >
-                {fase === "form" && "Orden de trabajo"}
-                {fase === "procesando" && "En el elevador"}
-                {fase === "aprobado" && "Salida de taller"}
-                {fase === "rechazado" && "Orden devuelta"}
-                {fase === "expirado" && "Sigue en proceso"}
-              </h2>
-              <p className="mt-1 font-cuerpo text-sm text-humo">{plan.name}</p>
+              <p className="font-datos text-xs uppercase tracking-wider text-check-muted">Orden de servicio · pago con tarjeta</p>
+              <h2 id="checkout-title" className="mt-2 font-stencil text-xl sm:text-2xl">{plan.name}</h2>
+              <p className="mt-2 font-datos text-xl">{formatCOP(plan.priceCOP)} <span className="text-xs text-check-muted">COP · pago único</span></p>
             </div>
-
-            <div className="flex items-center gap-4">
-              <p className="text-right">
-                <span className="block font-dato text-[0.6rem] uppercase tracking-[0.16em] text-humo">
-                  Total a pagar
-                </span>
-                <span className="font-dato text-2xl font-bold leading-none text-torque dato-tabular">
-                  {formatCOP(plan.priceCOP)}
-                </span>
-              </p>
-              <button
-                type="button"
-                onClick={onCerrar}
-                className="chaflan-sm border-2 border-humo/60 p-2 text-humo hover:border-torque hover:text-torque"
-                aria-label="Cerrar la orden de trabajo"
-              >
-                <IconoCerrar className="h-4 w-4" />
-              </button>
-            </div>
+            <button type="button" onClick={() => close?.()} aria-label="Cerrar checkout" className="shrink-0 rounded-md border border-check-line px-3 py-2 text-sm">Cerrar ×</button>
           </div>
 
-          {errores.length > 0 && fase !== "rechazado" ? (
-            <ul className="mt-4 space-y-2 border-2 border-alerta bg-carterAlto px-3 py-3">
-              {errores.map((error) => (
-                <li key={error} className="flex gap-2">
-                  <IconoAdvertencia className="mt-[2px] h-4 w-4 shrink-0 text-alerta" />
-                  <span className="font-cuerpo text-sm text-alerta">{error}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {fase === "form" ? (
-            <form onSubmit={pagar} className="mt-5 grid gap-px bg-esmalteBajo/40 lg:grid-cols-2">
-              <fieldset className="bg-carter p-4 sm:p-5">
-                <legend className="font-stencil text-[0.74rem] uppercase tracking-[0.16em] text-torque">
-                  Datos de entrega
-                </legend>
-
-                <div className="mt-4">
-                  <label
-                    htmlFor="nombre"
-                    className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                  >
-                    Nombre de quien recibe
-                  </label>
-                  <input
-                    id="nombre"
-                    ref={primerCampo}
-                    type="text"
-                    value={nombre}
-                    onChange={(evento) => setNombre(evento.target.value)}
-                    autoComplete="name"
-                    placeholder="Como aparece en la tarjeta"
-                    className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-cuerpo text-base text-chapa placeholder:text-humo"
-                  />
-                </div>
-
-                <div className="mt-4">
-                  <label
-                    htmlFor="correo"
-                    className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                  >
-                    Correo de entrega
-                  </label>
-                  <input
-                    id="correo"
-                    type="email"
-                    value={correo}
-                    onChange={(evento) => setCorreo(evento.target.value)}
-                    autoComplete="email"
-                    inputMode="email"
-                    placeholder="ahi@llega.el.acceso"
-                    className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-cuerpo text-base text-chapa placeholder:text-humo"
-                  />
-                </div>
-
-                <div className="mt-4">
-                  <label
-                    htmlFor="correo-confirma"
-                    className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                  >
-                    Confirma el correo
-                  </label>
-                  <input
-                    id="correo-confirma"
-                    type="email"
-                    value={correoConfirma}
-                    onChange={(evento) => setCorreoConfirma(evento.target.value)}
-                    autoComplete="email"
-                    inputMode="email"
-                    placeholder="el mismo, sin typos"
-                    className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-cuerpo text-base text-chapa placeholder:text-humo"
-                  />
-                  {correoConfirma.length > 0 && !correosIguales ? (
-                    <p className="mt-1 font-cuerpo text-xs text-alerta">
-                      Los dos correos no coinciden. Si queda con un typo, el acceso se
-                      pierde.
-                    </p>
-                  ) : null}
-                </div>
-
-                <p className="mt-4 border-l-4 border-torque bg-carterAlto px-3 py-2 font-cuerpo text-xs leading-snug text-humo">
-                  No te pedimos contraseñas de ninguna otra cuenta. Solo nombre, correo
-                  y el medio de pago.
-                </p>
-
-                <div className="mt-4 flex gap-3">
-                  <input
-                    id="terminos"
-                    type="checkbox"
-                    checked={terminos}
-                    onChange={(evento) => setTerminos(evento.target.checked)}
-                    className="mt-1 h-4 w-4 shrink-0 accent-torque"
-                  />
-                  <label
-                    htmlFor="terminos"
-                    className="font-cuerpo text-xs leading-snug text-humo"
-                  >
-                    Acepto el{" "}
-                    {contratos ? (
-                      <a
-                        href={contratos.acceptanceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-torque underline"
-                      >
-                        reglamento de Wompi
-                      </a>
-                    ) : (
-                      "reglamento de Wompi"
-                    )}{" "}
-                    y la{" "}
-                    {contratos ? (
-                      <a
-                        href={contratos.personalDataUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-torque underline"
-                      >
-                        autorización de datos personales
-                      </a>
-                    ) : (
-                      "autorización de datos personales"
-                    )}
-                    .
-                  </label>
-                </div>
-              </fieldset>
-
-              <fieldset className="bg-carter p-4 sm:p-5">
-                <legend className="font-stencil text-[0.74rem] uppercase tracking-[0.16em] text-torque">
-                  Medio de pago
-                </legend>
-
-                <div className="mt-4 grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    aria-pressed={metodo === "CARD"}
-                    onClick={() => setMetodo("CARD")}
-                    className={`chaflan-sm flex items-center gap-2 border-2 px-3 py-2 font-dato text-xs uppercase tracking-[0.12em] ${
-                      metodo === "CARD"
-                        ? "border-torque bg-torque text-tinta"
-                        : "border-humo/50 text-humo"
-                    }`}
-                  >
-                    <IconoTarjeta className="h-5 w-5" />
-                    Tarjeta
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={metodo === "NEQUI"}
-                    onClick={() => setMetodo("NEQUI")}
-                    className={`chaflan-sm flex items-center gap-2 border-2 px-3 py-2 font-dato text-xs uppercase tracking-[0.12em] ${
-                      metodo === "NEQUI"
-                        ? "border-torque bg-torque text-tinta"
-                        : "border-humo/50 text-humo"
-                    }`}
-                  >
-                    <IconoCelular className="h-5 w-5" />
-                    Nequi
-                  </button>
-                </div>
-
-                {metodo === "CARD" ? (
-                  <div className="mt-4 space-y-4">
-                    <div>
-                      <label
-                        htmlFor="tarjeta"
-                        className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                      >
-                        Número de la tarjeta
-                      </label>
-                      <input
-                        id="tarjeta"
-                        type="text"
-                        value={tarjeta}
-                        onChange={(evento) =>
-                          setTarjeta(formatearTarjeta(evento.target.value))
-                        }
-                        autoComplete="cc-number"
-                        inputMode="numeric"
-                        placeholder="0000 0000 0000 0000"
-                        className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-dato text-base text-chapa placeholder:text-humo dato-tabular"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <label
-                          htmlFor="expiracion"
-                          className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                        >
-                          Vence (MM/AA)
-                        </label>
-                        <input
-                          id="expiracion"
-                          type="text"
-                          value={expiracion}
-                          onChange={(evento) =>
-                            setExpiracion(formatearExpiracion(evento.target.value))
-                          }
-                          autoComplete="cc-exp"
-                          inputMode="numeric"
-                          placeholder="08/29"
-                          className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-dato text-base text-chapa placeholder:text-humo dato-tabular"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="cvc"
-                          className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                        >
-                          CVC
-                        </label>
-                        <input
-                          id="cvc"
-                          type="text"
-                          value={cvc}
-                          onChange={(evento) =>
-                            setCvc(soloDigitos(evento.target.value).slice(0, 4))
-                          }
-                          autoComplete="cc-csc"
-                          inputMode="numeric"
-                          placeholder="123"
-                          className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-dato text-base text-chapa placeholder:text-humo dato-tabular"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="cuotas"
-                        className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                      >
-                        Cuotas
-                      </label>
-                      <select
-                        id="cuotas"
-                        value={cuotas}
-                        onChange={(evento) => setCuotas(Number(evento.target.value))}
-                        className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-dato text-base text-chapa"
-                      >
-                        {CUOTAS.map((numero) => (
-                          <option key={numero} value={numero}>
-                            {numero === 1 ? "1 cuota" : `${numero} cuotas`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-4">
-                    <label
-                      htmlFor="celular"
-                      className="block font-dato text-[0.62rem] uppercase tracking-[0.16em] text-humo"
-                    >
-                      Celular de Nequi
-                    </label>
-                    <input
-                      id="celular"
-                      type="tel"
-                      value={celular}
-                      onChange={(evento) =>
-                        setCelular(soloDigitos(evento.target.value).slice(0, 10))
-                      }
-                      autoComplete="tel-national"
-                      inputMode="numeric"
-                      placeholder="3001234567"
-                      className="mt-1 w-full border-2 border-humo/50 bg-carterAlto px-3 py-2 font-dato text-base text-chapa placeholder:text-humo dato-tabular"
-                    />
-                    <p className="mt-2 font-cuerpo text-xs leading-snug text-humo">
-                      Después de darle a pagar, abre la app de Nequi y aprueba el cobro.
-                      No cierres esta bandeja.
-                    </p>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={!puedePagar}
-                  className="chaflan-sm mt-6 w-full bg-torque px-4 py-3 font-stencil text-sm uppercase tracking-[0.12em] text-tinta disabled:cursor-not-allowed disabled:bg-carterAlto disabled:text-humo"
-                >
-                  Apretar el pago · {formatCOP(plan.priceCOP)}
-                </button>
-                <p className="mt-3 font-dato text-[0.62rem] uppercase tracking-[0.14em] text-humo">
-                  Referencia {referencia}
-                </p>
-              </fieldset>
-            </form>
-          ) : null}
-
-          {fase === "procesando" ? (
-            <div className="mt-6 grid gap-6 sm:grid-cols-[auto,1fr] sm:items-center">
-              <div className="border-2 border-torque px-5 py-4">
-                <p className="font-dato text-[0.6rem] uppercase tracking-[0.16em] text-humo">
-                  Tiempo transcurrido
-                </p>
-                <p className="font-dato text-3xl font-bold leading-none text-torque dato-tabular">
-                  {reloj(segundos)}
-                </p>
-              </div>
-              <div>
-                <p className="font-cuerpo text-base leading-relaxed text-chapa">
-                  La transacción está en proceso. No sabemos cuánto va a tardar la
-                  pasarela, así que no te mostramos una barra que se inventa el
-                  progreso: solo el tiempo que llevamos esperando.
-                </p>
-                <p className="mt-2 font-cuerpo text-sm text-humo">
-                  {metodo === "NEQUI"
-                    ? "Abre Nequi y aprueba el cobro desde la notificación."
-                    : "Si tu banco pide confirmación, revisa la app del banco."}
-                </p>
-              </div>
+          {phase === "form" && <form onSubmit={submit} className="mt-5">
+            <p className="mb-5 text-sm leading-relaxed text-check-muted">Usaremos este correo para coordinar contigo la entrega después del pago. Los datos de tu tarjeta se envían cifrados directamente a Wompi.</p>
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-6">
+              <label htmlFor="pay-email" className="col-span-2 text-sm sm:col-span-3">Correo electrónico
+                <input ref={emailInput} id="pay-email" type="email" inputMode="email" autoComplete="email" maxLength={254} required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="tu@correo.com" className={field} />
+              </label>
+              <label htmlFor="pay-holder" className="col-span-2 text-sm sm:col-span-3">Nombre del titular
+                <input id="pay-holder" autoComplete="cc-name" minLength={3} maxLength={150} required value={holder} onChange={(e) => setHolder(e.target.value)} placeholder="Como aparece en la tarjeta" className={field} />
+              </label>
+              <label htmlFor="pay-number" className="col-span-2 text-sm sm:col-span-3">Número de tarjeta
+                <input id="pay-number" inputMode="numeric" autoComplete="cc-number" required value={number} onChange={(e) => setNumber(formatCard(e.target.value))} placeholder="0000 0000 0000 0000" className={field} />
+              </label>
+              <label htmlFor="pay-expiry" className="text-sm sm:col-span-2">Vencimiento
+                <input id="pay-expiry" inputMode="numeric" autoComplete="cc-exp" required value={expiry} onChange={(e) => setExpiry(formatExpiry(e.target.value))} placeholder="MM/AA" className={field} />
+              </label>
+              <label htmlFor="pay-cvc" className="text-sm">CVC/CVV
+                <input id="pay-cvc" type="password" inputMode="numeric" autoComplete="cc-csc" required maxLength={4} value={cvc} onChange={(e) => setCvc(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="•••" className={field} />
+              </label>
             </div>
-          ) : null}
+            {contractsError && <p role="alert" className="mt-4 rounded-md border border-check-accent p-3 text-sm">{contractsError} El pago estará disponible cuando se puedan cargar los contratos.</p>}
+            <label htmlFor="pay-terms" className="mt-5 flex items-start gap-3 text-sm leading-relaxed">
+              <input id="pay-terms" type="checkbox" checked={accepted} disabled={!contracts} onChange={(e) => setAccepted(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-check-accent" />
+              <span>{contracts ? <>Acepto los <a href={contracts.terms} target="_blank" rel="noreferrer" className="underline">términos de Wompi</a> y autorizo el <a href={contracts.personalData} target="_blank" rel="noreferrer" className="underline">tratamiento de datos personales</a>.</> : contractsError ? "Los contratos de aceptación no están disponibles." : "Cargando contratos de aceptación de Wompi…"}</span>
+            </label>
+            <button type="submit" disabled={!valid} className="mt-5 w-full rounded-md bg-check-accent px-5 py-4 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto">Pagar {formatCOP(plan.priceCOP)} COP</button>
+          </form>}
 
-          {fase === "aprobado" ? (
-            <div className="mt-6 grid gap-6 lg:grid-cols-12">
-              <div className="min-w-0 lg:col-span-7">
-                <p className="font-stencil text-base uppercase tracking-[0.12em] text-torque">
-                  Pago aprobado
-                </p>
-                <p className="mt-3 font-cuerpo text-base leading-relaxed text-chapa">
-                  El acceso a <strong>{plan.name}</strong> llega al correo que
-                  escribiste, en menos de {HORAS_DE_ENTREGA} horas. Esta pantalla es tu
-                  recibo: no te mandamos ningún correo de confirmación.
-                </p>
-                <p className="mt-3 font-cuerpo text-sm leading-relaxed text-humo">
-                  Si a las {HORAS_DE_ENTREGA} horas no ha llegado, escríbenos a{" "}
-                  <a
-                    href={`mailto:${CORREO_CONTACTO}?subject=${asunto}`}
-                    className="text-torque underline"
-                  >
-                    {CORREO_CONTACTO}
-                  </a>{" "}
-                  con esta referencia o con el comprobante del banco. Ese correo es el
-                  canal de soporte y de entrega.
-                </p>
-                <div className="mt-5 flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    onClick={copiarReferencia}
-                    className="chaflan-sm flex items-center gap-2 bg-torque px-4 py-3 font-stencil text-xs uppercase tracking-[0.12em] text-tinta"
-                  >
-                    <IconoEtiqueta className="h-4 w-4" />
-                    {copiada ? "Referencia copiada" : "Copiar la referencia"}
-                  </button>
-                  <a
-                    href={`mailto:${CORREO_CONTACTO}?subject=${asunto}`}
-                    className="chaflan-sm border-2 border-torque px-4 py-3 font-stencil text-xs uppercase tracking-[0.12em] text-torque"
-                  >
-                    Escribir al taller
-                  </a>
-                </div>
-              </div>
-
-              <div className="min-w-0 lg:col-span-5">
-                <div className="relative border-2 border-torque bg-carterAlto p-4">
-                  <Tornillo className="absolute right-2 top-2 h-3 w-3 text-humo" />
-                  <p className="font-stencil text-[0.7rem] uppercase tracking-[0.16em] text-torque">
-                    Comprobante
-                  </p>
-                  <dl className="mt-3 space-y-3">
-                    <div>
-                      <dt className="font-dato text-[0.6rem] uppercase tracking-[0.16em] text-humo">
-                        Correo de entrega
-                      </dt>
-                      <dd className="break-all font-dato text-sm text-chapa">
-                        {correo.trim()}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="font-dato text-[0.6rem] uppercase tracking-[0.16em] text-humo">
-                        Referencia
-                      </dt>
-                      <dd className="break-all font-dato text-sm font-bold text-torque dato-tabular">
-                        {referencia}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="font-dato text-[0.6rem] uppercase tracking-[0.16em] text-humo">
-                        Id de la transacción
-                      </dt>
-                      <dd className="break-all font-dato text-sm text-chapa dato-tabular">
-                        {transaccionId ?? "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="font-dato text-[0.6rem] uppercase tracking-[0.16em] text-humo">
-                        Valor
-                      </dt>
-                      <dd className="font-dato text-sm text-chapa dato-tabular">
-                        {formatCOP(plan.priceCOP)}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
-              </div>
+          {phase !== "form" && <div className="mt-6" aria-live="polite">
+            <p className="font-datos text-xs uppercase tracking-wider text-check-muted">{phase === "aprobado" ? "Comprobante de pago" : "Resultado del intento"}</p>
+            <h3 className="mt-2 text-2xl font-bold">{phase === "procesando" ? "Consultando el pago" : phase === "aprobado" ? "Recibimos tu pago" : phase === "expirado" ? "El pago sigue pendiente de confirmación" : rejection.title}</h3>
+            {phase === "procesando" && <p className="mt-3 text-sm leading-relaxed">Esperamos la respuesta de Wompi. No repitas el pago mientras se confirma. <span className="font-datos">Tiempo transcurrido: {elapsed} s.</span></p>}
+            {phase === "aprobado" && <p className="mt-3 leading-relaxed">Recibimos tu pago. Nos comunicaremos contigo a este correo para coordinar la entrega: <strong className="break-all">{receipt?.email}</strong>. Una persona te contactará dentro de las próximas {HORAS_DE_ENTREGA} horas. Este sitio no envía un correo automático.</p>}
+            {phase === "expirado" && <p className="mt-3 text-sm leading-relaxed">{receipt?.id ? "La operación sigue en proceso. Nos comunicaremos al correo registrado cuando Wompi confirme el pago." : "No se pudo confirmar si Wompi creó la transacción. La referencia identifica el intento y no demuestra que hubo un cobro. Solicita a soporte que consulte esta referencia en el panel de Wompi antes de repetir el pago."}</p>}
+            {(phase === "rechazado" || (phase === "expirado" && result?.error)) && <div className="mt-4 rounded-md border-l-4 border-check-accent bg-check-paper p-4">
+              <p className="font-datos text-xs text-check-muted">Detalle del resultado{result?.status_message ? " · mensaje de Wompi" : ""}</p>
+              <p className="mt-2 whitespace-pre-wrap break-words font-medium">{result?.status_message || result?.error || "Wompi no envió un motivo adicional para este resultado."}</p>
+              {Boolean(result?.details?.length) && <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">{result!.details!.filter((text) => text !== result?.status_message && text !== result?.error).map((text) => <li key={text}>{text}</li>)}</ul>}
+              {phase === "rechazado" && <p className="mt-3 text-sm text-check-muted">{rejection.advice}</p>}
+            </div>}
+            {receipt && <dl className="mt-5 grid gap-3 rounded-md border border-check-line p-4 text-sm sm:grid-cols-2">
+              <div className="min-w-0"><dt className="text-check-muted">Correo registrado</dt><dd className="mt-1 break-all font-datos">{receipt.email}</dd></div>
+              <div className="min-w-0"><dt className="text-check-muted">Referencia del intento</dt><dd className="mt-1 break-all font-datos">{receipt.reference}</dd></div>
+              <div className="min-w-0 sm:col-span-2"><dt className="text-check-muted">ID de transacción</dt><dd className="mt-1 break-all font-datos">{receipt.id ?? "Aún no confirmado por Wompi"}</dd></div>
+            </dl>}
+            <div className="mt-5 flex flex-wrap gap-3">
+              {phase === "rechazado" && <button type="button" onClick={() => { setResult(null); setPhase("form"); }} className="rounded-md bg-check-accent px-4 py-3 text-sm font-semibold text-white">Corregir datos o usar otra tarjeta</button>}
+              {phase === "expirado" && receipt?.id && <button type="button" disabled={checking} onClick={checkAgain} className="rounded-md bg-check-accent px-4 py-3 text-sm font-semibold text-white">{checking ? "Consultando…" : "Consultar estado"}</button>}
+              {receipt && <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(receipt.reference); setCopyLabel("Referencia copiada"); } catch { setCopyLabel("Selecciona la referencia para copiarla"); } }} className="rounded-md border border-check-line px-4 py-3 text-sm">{copyLabel}</button>}
+              <a href={support} className="break-all px-1 py-3 text-sm underline">{CORREO_CONTACTO}</a>
             </div>
-          ) : null}
-
-          {fase === "rechazado" ? (
-            <div className="mt-6 max-w-2xl">
-              <p className="flex items-center gap-2 font-stencil text-base uppercase tracking-[0.12em] text-alerta">
-                <IconoAdvertencia className="h-5 w-5" />
-                El pago no pasó
-              </p>
-              <ul className="mt-3 space-y-1">
-                {(errores.length > 0
-                  ? errores
-                  : ["La pasarela rechazó el cobro y no se descontó nada."]
-                ).map((error) => (
-                  <li key={error} className="font-cuerpo text-sm text-chapa">
-                    {error}
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-3 font-cuerpo text-sm text-humo">
-                No se cobró nada. Puedes corregir los datos y volver a intentar, o
-                escribirnos a{" "}
-                <a
-                  href={`mailto:${CORREO_CONTACTO}?subject=${asunto}`}
-                  className="text-torque underline"
-                >
-                  {CORREO_CONTACTO}
-                </a>
-                .
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setErrores([]);
-                  setTransaccionId(null);
-                  setFase("form");
-                }}
-                className="chaflan-sm mt-5 bg-torque px-4 py-3 font-stencil text-xs uppercase tracking-[0.12em] text-tinta"
-              >
-                Volver a la orden
-              </button>
-            </div>
-          ) : null}
-
-          {fase === "expirado" ? (
-            <div className="mt-6 max-w-2xl">
-              <p className="font-stencil text-base uppercase tracking-[0.12em] text-torque">
-                Sigue en proceso
-              </p>
-              <p className="mt-3 font-cuerpo text-base leading-relaxed text-chapa">
-                La pasarela todavía no confirma la transacción. No significa que haya
-                fallado: si se aprueba, el acceso llega igual al correo que escribiste,
-                en menos de {HORAS_DE_ENTREGA} horas.
-              </p>
-              <div className="mt-4 border-2 border-torque bg-carterAlto p-4">
-                <p className="font-dato text-[0.6rem] uppercase tracking-[0.16em] text-humo">
-                  Referencia
-                </p>
-                <p className="break-all font-dato text-sm font-bold text-torque dato-tabular">
-                  {referencia}
-                </p>
-                <p className="mt-3 font-cuerpo text-sm text-humo">
-                  Guárdala y escríbenos a{" "}
-                  <a
-                    href={`mailto:${CORREO_CONTACTO}?subject=${asunto}`}
-                    className="text-torque underline"
-                  >
-                    {CORREO_CONTACTO}
-                  </a>{" "}
-                  si en {HORAS_DE_ENTREGA} horas no tienes acceso.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={copiarReferencia}
-                className="chaflan-sm mt-5 flex items-center gap-2 bg-torque px-4 py-3 font-stencil text-xs uppercase tracking-[0.12em] text-tinta"
-              >
-                <IconoEtiqueta className="h-4 w-4" />
-                {copiada ? "Referencia copiada" : "Copiar la referencia"}
-              </button>
-            </div>
-          ) : null}
+            {phase === "aprobado" && <p className="mt-4 text-sm text-check-muted">Si no recibes contacto dentro de {HORAS_DE_ENTREGA} horas, escribe al correo de soporte con tu referencia o comprobante.</p>}
+          </div>}
         </div>
       </div>
-    </div>
+    </div>, portal,
   );
 }
+
+export default CheckoutPanel;

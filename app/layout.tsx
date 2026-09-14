@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
-import { Barlow, Oxanium, Saira_Stencil_One } from "next/font/google";
+import { Oxanium, Saira_Stencil_One } from "next/font/google";
 
 import "./globals.css";
+import { PLANS } from "@/lib/plans";
 
 // Stencil: la plantilla con la que se rotula un chasis. Va solo en titulares.
 const stencil = Saira_Stencil_One({
@@ -19,17 +20,10 @@ const dato = Oxanium({
   variable: "--fuente-dato",
 });
 
-const cuerpo = Barlow({
-  weight: ["400", "500", "600", "700"],
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--fuente-cuerpo",
-});
 
 export const metadata: Metadata = {
   title: "MecánicaPlus — Mantenimiento preventivo con especificación, no a ojo",
-  description:
-    "Tres rutinas de mantenimiento preventivo para moto y carro, de avanzado a experto: par de apriete, medición con instrumento y diagnóstico OBD-II.",
+  description: `${PLANS.length} rutinas de mantenimiento preventivo para moto y carro, de avanzado a experto: par de apriete, medición con instrumento y diagnóstico OBD-II.`,
   metadataBase: new URL("https://mecanicaplus.co"),
   openGraph: {
     title: "MecánicaPlus — Mantenimiento preventivo de avanzado a experto",
@@ -48,7 +42,7 @@ export default function RootLayout({
   return (
     <html lang="es-CO">
       <body
-        className={`${stencil.variable} ${dato.variable} ${cuerpo.variable} font-cuerpo antialiased`}
+        className={`${stencil.variable} ${dato.variable} font-cuerpo antialiased`}
       >
         {children}
       </body>

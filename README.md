@@ -1,169 +1,95 @@
 # MecánicaPlus
 
-Sitio de una página que vende tres rutinas de mantenimiento preventivo (moto y carro),
-con pago con **tarjeta y Nequi** integrado contra la API REST de Wompi. El comprador
-nunca sale del sitio.
+Sitio de una página con siete cursos en video, pago único y checkout propio con tarjeta mediante la API REST de Wompi. Actualizado según `PROMPT-PLANTILLA.md`. Usa Next.js 14.2.35, React 18.3.1, TypeScript 5.5 y Tailwind 3.4.
 
-- Next.js 14 (App Router) + TypeScript estricto + Tailwind 3.
-- Sin base de datos, sin login, sin panel de administración y **sin proveedor de correo**.
-- Todo corre nativo en el sistema operativo: nada de Docker, docker-compose ni WSL.
+## Ejecutar en Windows, macOS o Linux
 
-```bash
+Todo se ejecuta con Node y npm nativos del equipo.
+
+```sh
 npm install
-npm run dev      # http://localhost:3000
+npm run dev
 ```
 
-Antes de que el pago funcione hay que llenar las cuatro llaves de `.env.local`
-(están comentadas paso a paso ahí mismo). Sin llaves, la página se ve completa y el
-checkout abre, pero `/api/wompi/acceptance` responde 502 y el cobro no se puede crear.
+Detén el servidor de desarrollo antes de compilar: ambos usan la carpeta `.next`.
 
----
-
-## Cómo funciona el pago
-
-```
-Navegador                          Servidor (Next)                    Wompi
----------                          ---------------                    -----
-tokeniza la tarjeta  ─────────────────────────────────────────────▶  POST /tokens/cards
-  (llave pública; el número y el CVC
-   NO pasan por nuestro servidor)
-
-POST /api/wompi/pay  ───────────▶  deriva el plan de la referencia
-  { referencia, nombre,            calcula el monto del catálogo
-    correo, token | celular,       pide los tokens de aceptación  ──▶  GET /merchants/{pub}
-    acceptedTerms }                firma la integridad (sha256)
-                                   crea la transacción  ───────────▶  POST /transactions
-                     ◀───────────  { id, status }
-
-sondea cada 2500 ms  ───────────▶  GET /api/wompi/status/[id]  ─────▶  GET /transactions/{id}
-  (máximo 5 minutos, y muere si
-   se cierra la bandeja)
-
-                                   POST /api/wompi/webhook  ◀───────  evento de Wompi
-                                   verifica la firma del evento
-                                   si APPROVED: una línea [VENTA PAGADA] en el log
+```sh
+npm run build
+npm run typecheck
+npm run start
 ```
 
-Reglas que no se negocian, y por qué:
+La página se puede revisar sin llaves. En ese caso los contratos y el cifrado responden 503 con un mensaje de configuración legible, y el botón de pagar permanece deshabilitado.
 
-1. **Nada de widget ni Web Checkout.** El formulario es nuestro y habla contra la API
-   REST, así que el comprador no se va del sitio ni pierde el hilo.
-2. **Tarjeta y Nequi únicamente.** PSE y Bancolombia Transfer obligan a redirigir al
-   banco: es donde se pierden los pagos.
-3. **La tarjeta se tokeniza en el navegador** (`lib/wompi-client.ts`). El número y el
-   CVC nunca tocan nuestro servidor ni nuestros logs: eso nos deja fuera del alcance
-   pesado de PCI DSS. No mover esa llamada al backend.
-4. **El monto lo pone el servidor.** El navegador manda solo el token (o el celular de
-   Nequi), el nombre, el correo y la referencia. `/api/wompi/pay` deriva el plan desde
-   la referencia y calcula `priceCOP * 100`. Un monto que venga del cliente se ignora.
-5. **La firma de integridad** es `sha256(referencia + montoEnCentavos + moneda + secreto)`.
-   Verificar el orden contra la documentación vigente de Wompi antes de producción.
-6. **Los tokens de aceptación caducan a la hora**: se piden en el servidor justo antes
-   de cobrar y al navegador solo le llegan los *permalinks* de los contratos. Si
-   `acceptedTerms !== true`, el servidor responde 400.
-7. **El webhook es la única fuente de verdad.** Verifica la firma del evento con
-   `timingSafeEqual`, responde 401 si no cuadra, y solo actúa con
-   `transaction.status === "APPROVED"`. No manda correos: escribe una línea
-   `[VENTA PAGADA]` con curso, referencia, id de transacción, correo, monto y medio de
-   pago. Con la firma verificada responde 200 siempre, para que Wompi no reintente.
-8. **El estado que ve el navegador es cosmético.** Si el sondeo se agota a los 5
-   minutos, la pantalla no dice "falló": dice que sigue en proceso y que el acceso
-   llega igual.
+## Configuración de Wompi
 
-**La referencia** es `<idPlan>-<timestamp>` (`mpv-medio-1737300000000`) y se parsea
-**desde la derecha**, porque el id del plan tiene guiones. El correo del comprador no
-cabe en la referencia (Wompi la exige alfanumérica): viaja como `customer_email` y
-vuelve intacto en el webhook.
+`.env.example` y `.env.local` contienen exactamente cuatro asignaciones vacías. Las cuatro llaves se obtienen en el panel de Wompi y deben pertenecer al mismo comercio y ambiente:
 
-**Un comercio de Wompi por proyecto.** La URL de eventos es una sola por comercio: si
-dos proyectos la comparten, cada webhook ignora las referencias con otro prefijo y solo
-uno se enteraría de su venta.
+- `NEXT_PUBLIC_WOMPI_PUBLIC_KEY`: llave pública del comercio.
+- `WOMPI_PRIVATE_KEY`: llave privada, solo en el servidor.
+- `WOMPI_INTEGRITY_SECRET`: secreto para firmar monto y referencia.
+- `WOMPI_EVENTS_SECRET`: secreto para verificar eventos entrantes.
 
----
+El prefijo `pub_test_` selecciona sandbox. Para cobrar tarjetas reales se necesitan las cuatro llaves de producción. El correo `hola@mecanicaplus.co` y las 12 horas previstas para contactar al comprador están centralizados en `lib/contacto.ts`.
 
-## Decisiones de diseño
+En el hosting, carga las variables en su panel y vuelve a desplegar. `.env.local` nunca se sube al repositorio. Configura la URL de eventos como `/api/wompi/webhook`. Se debe usar un comercio de Wompi por proyecto porque cada comercio conserva una única URL de eventos; este sitio solo registra referencias `mpv-`.
 
-La dirección visual sale del taller, no de una plantilla:
+## Recorrido del pago
 
-- **Superficie de valor medio**: esmalte de máquina de taller (`esmalte #7D8880`), con
-  paneles de cárter (`carter #1B211E`) y la hoja de servicio impresa (`chapa #E9EAE4`).
-  Por ser una superficie media, la regla de contraste está escrita como comentario en
-  `tailwind.config.ts` y se respeta: sobre esmalte el único color de texto pequeño es
-  `tinta`; el amarillo `torque` solo vive sobre cárter o como relleno con texto oscuro.
-- **Tipografía**: display de plantilla pintada (Saira Stencil One), cifras en dial de
-  instrumento (Oxanium, con `tabular-nums`) y cuerpo señalético (Barlow).
-- **Geometría**: radio 0, bordes de 2 px y chapa achaflanada con `clip-path`
-  (`.chaflan`), con tornillos hexagonales rematando los paneles.
-- **Motivo firma** (`components/Torquimetro.tsx`): la escala de la llave de torque. La
-  animación de carga reproduce el gesto real —apretar hasta el clic—: la aguja recorre
-  la escala desde el cero y se detiene exactamente en 110 N·m, que es el valor que
-  afirma el texto, y ahí aparece el CLIC. Dura 700 ms y desaparece entera con
-  `prefers-reduced-motion`.
-- **Separador de secciones** (`components/GalgaSeparador.tsx`): el juego de galgas de
-  espesores abierto en abanico, con los espesores rotulados.
-- **Iconos** (`components/Iconos.tsx`): SVG hechos a mano con polígonos, todos derivados
-  de una pieza real (bujía, filtro, disco y pastilla, eslabones, manómetro, batería,
-  escáner OBD-II, galga). Sin librerías de iconos y sin emojis.
-- **Checkout** (`components/CheckoutPanel.tsx`): bandeja que sube desde el borde
-  inferior, como el cajón de la caja de herramientas, con los campos repartidos en
-  compartimentos. `role="dialog"`, `aria-modal`, cierre con Escape, bloqueo del scroll
-  del fondo y foco en el primer campo.
-- **Jerga en los rótulos**: orden de trabajo, puntos de servicio, herramienta mínima,
-  alcance, comprobante, en el elevador, salida de taller. Un mismo objeto se llama
-  igual en toda la página.
-- **Las tarjetas se diferencian por datos verdaderos**: puntos de revisión, módulos,
-  duración y herramienta mínima. La barra de "alcance" es esa cifra, no un adorno.
+1. La bandeja inferior muestra exactamente cinco campos: correo, titular, número, vencimiento y CVC; luego aceptación y pago. Escape cierra, el fondo queda inerte y el foco empieza en correo.
+2. `/api/wompi/acceptance` devuelve únicamente los enlaces de los contratos. El servidor obtiene tokens nuevos antes de crear cada transacción y nunca los entrega al navegador.
+3. El navegador pide la llave pública de cifrado mediante `/api/wompi/tokenization-key`, que evita el problema CORS y aplica un tiempo máximo de 15 segundos.
+4. La tarjeta se cifra como JWE RSA-OAEP-256 + A256GCM con Web Crypto. El POST de tokenización sale directamente del navegador a Wompi; número y CVC no llegan al servidor del sitio. Esta arquitectura por sí sola no certifica cumplimiento de PCI DSS.
+5. `/api/wompi/pay` ignora cualquier monto del cliente, lee el curso del catálogo, calcula `priceCOP * 100`, firma la integridad y crea únicamente pagos CARD en COP y una cuota.
+6. Los estados PENDING se consultan cada 2.500 ms por un máximo de cinco minutos. Cerrar cancela las consultas. El webhook firmado es la única confirmación de venta.
+7. Un evento APPROVED con firma, referencia, monto, moneda y método correctos escribe una línea `[VENTA PAGADA]`. El registro y la entrega siguen siendo manuales.
+8. La pantalla aprobada funciona como recibo: muestra correo, referencia, ID, copia de referencia y contacto con asunto preparado. No se envía correo automático; el vendedor contacta personalmente para coordinar la entrega.
 
-La **hoja de servicio** (`lib/mantenimiento.ts`) son intervalos y medidas de uso
-general publicados por fabricantes y manuales de taller. Está rotulada como *punto de
-partida* a propósito: el manual del vehículo es el que manda, y así lo dice la página.
+Las referencias tienen la forma `mpv-<idPlan>-<timestamp>` y se leen desde la derecha; como los IDs también tienen prefijo, un ejemplo es `mpv-mpv-entrada-1789351722095`. Los precios son 4.000, 10.000, 25.000, 69.900, 100.000, 150.000 y 494.000 COP. Solo el curso de 69.900 tiene `popular: true`, sin convertir esa marca técnica en una afirmación comercial.
 
----
+## Mensajes y pagos sin confirmar
 
-## Pendientes reales antes de vender
+- `DECLINED` representa un rechazo en la ruta de pago. `ERROR` representa un fallo de procesamiento. Ambos conservan íntegro `status_message`, y los detalles anidados se deduplican.
+- `WS05` o «por motivos de seguridad» muestra «Pago rechazado por seguridad». Ese código no significa necesariamente que falten fondos ni confirma que exista fraude.
+- «La transacción fue rechazada (Sandbox)» se presenta como un rechazo de prueba. Solo un mensaje explícito sobre una tarjeta no admitida en sandbox se explica como incompatibilidad de ambiente.
+- Un error de red al crear no confirma que no hubo cobro. El sitio guarda referencia, ID si existe y correo en la pestaña, sin tarjeta ni token. No reintenta automáticamente; sin ID, soporte debe buscar la referencia en el panel antes de repetir.
+- No se recopilan huellas del dispositivo, IP explícita ni señales de riesgo, y no hay avisos antifraude salientes. El webhook entrante firmado permanece como confirmación.
 
-1. **La entrega es manual.** Nadie manda el acceso automáticamente: cuando entra una
-   venta te enteras por el panel de Wompi (que ya notifica y muestra el correo del
-   comprador) o por la línea `[VENTA PAGADA]` del log. Tú mandas el acceso a ese
-   correo. Si eso deja de ser sostenible, ahí sí vale la pena automatizar.
-2. **El contenido hay que grabarlo.** El catálogo de `lib/plans.ts` describe módulos,
-   duración y puntos de revisión que todavía no existen en video. Los números tienen
-   que cuadrar con lo que grabes, o la página miente.
-3. **El log se pierde al reiniciar** y el `Set` que evita la línea repetida del webhook
-   vive en memoria: con varias instancias o tras un despliegue no garantiza nada. Es
-   informativo, no contable.
-4. **Revisar con un abogado**: derecho de retracto y reversión del pago del Estatuto del
-   Consumidor (Ley 1480 de 2011) aplicados a contenido digital, y la política de
-   tratamiento de datos personales de la Ley 1581 de 2012. La página hoy no publica
-   política de datos ni términos propios.
-5. **Verificar la firma de integridad** contra la documentación vigente de Wompi, y
-   probar en sandbox el flujo completo de Nequi (aprobado, rechazado y expirado).
-6. **Correo de contacto**: `lib/contacto.ts` tiene `hola@mecanicaplus.co`. Ese buzón
-   tiene que existir y alguien tiene que contestarlo dentro de las horas prometidas
-   (`HORAS_DE_ENTREGA`), porque es el único canal de soporte y de entrega.
+## Diseño y contenido
 
-## Verificado
+La dirección visual parte de una orden de taller: esmalte `#7D8880`, cárter `#1B211E`, chapa `#E9EAE4`, tinta `#131714`, amarillo torque `#FFCC00` y sello `#7A1E10`. Saira Stencil rotula títulos, Oxanium muestra medidas y Arial sostiene el texto. Las piezas recurrentes son chapas recortadas, órdenes de servicio, tornillos y bandejas; el torquímetro del hero aprieta hasta el clic y las galgas separan secciones.
 
-`npm run build` y `npx tsc --noEmit` pasan limpio con `strict: true`. Lo demás se
-revisó en Chromium de verdad (Playwright headless, instalado **fuera** del proyecto para
-no meter dependencias de prueba en `package.json`):
+Objetos de referencia: torquímetro, galga, vaso hexagonal, carraca, tornillo, bandeja de herramientas, orden de taller, etiqueta de aceite, disco de freno, cadena, multímetro y escáner OBD-II.
 
-- Sin scroll horizontal a 360 px ni a 1440 px (`scrollWidth === clientWidth`). La tabla
-  ancha solo desplaza dentro de su propio contenedor.
-- Consola sin avisos de hidratación. Los 502 de `/api/wompi/acceptance` son esperados
-  mientras no haya llaves.
-- La aguja del torquímetro termina exactamente en el valor que afirma el texto, el CLIC
-  queda visible, y con `prefers-reduced-motion` no hay animación pero sí el estado final.
-- Bandeja: `aria-modal`, foco en el primer campo, scroll del fondo bloqueado al abrir y
-  liberado al cerrar con Escape.
-- El botón de pagar sigue deshabilitado sin términos aceptados, con los correos
-  distintos y con un celular de Nequi que no empieza por 3; `aria-pressed` sigue al
-  medio de pago elegido.
-- Pantalla de pago aprobado: se probó interceptando la respuesta de `/api/wompi/pay`
-  (el código del sitio es el real, solo se simuló lo que contesta la pasarela). Muestra
-  correo, referencia, id de transacción y valor, el `mailto` lleva la referencia en el
-  asunto y el botón deja la referencia en el portapapeles.
-- No hay dependencias de correo en `package.json`, ni `console.log` con datos de tarjeta.
+La hoja imprimible usa conversiones de unidades verificadas y aclara que ninguna cifra reemplaza la especificación del fabricante. La presión de llantas remite a la placa o manual del vehículo y la guía de bujías remite a la aplicación y tipo de asiento. Fuentes: NIST SP 811, NHTSA TireWise y NGK Spark Plug Installation.
 
-**Lo que no está probado contra Wompi**: el cobro real, el webhook y el estado PENDING de
-Nequi. Eso exige las llaves de sandbox en `.env.local`.
+## Verificación realizada el 14 de septiembre de 2026
+
+- `npm install`, `npm run build` y `npm run typecheck`: correctos.
+- Simulación local de API: catálogo, referencias, contratos sin tokens, JWE autenticado, monto alterado ignorado, aceptación ausente, estados, validaciones, webhook válido e inválido, duplicados y conexión incierta: correctos.
+- Wompi sandbox real: contratos y llave de cifrado obtenidos; tokenización, creación y consulta completadas. Aprobada `12161667-1789351724-43949` con referencia `mpv-mpv-entrada-1789351722095`; rechazada `12161667-1789351730-91961` con referencia `mpv-mpv-entrada-1789351727862`. Son pruebas de sandbox y no movieron dinero real.
+- El monto enviado por el cliente se alteró a 1 centavo y el servidor creó la transacción por 400.000 centavos, según el curso de 4.000 COP. Sin aceptación respondió 400 antes de crear una transacción.
+- Navegador real: 360 y 1440 px sin desbordamiento horizontal; cinco campos, foco inicial en correo, validación del botón, cierre con Escape y restauración del desplazamiento. Sin avisos de hidratación ni errores de consola.
+- Estados simulados en navegador: aprobado, rechazo de sandbox, WS05, incompatibilidad de ambiente y resultado incierto conservaron sus mensajes; la referencia se copió y el enlace de soporte incluyó el asunto. El sondeo se detuvo después de cerrar el checkout.
+- Los servidores temporales se detuvieron y los puertos 3103 y 3203 quedaron libres.
+
+`npm audit` reporta vulnerabilidades conocidas dentro de Next 14.2.35 y su cadena de dependencias. La plantilla exige Next 14.2.x y no existe un parche compatible disponible en el reporte; npm propone migrar a Next 16, cambio mayor que requiere una actualización separada antes de publicar en internet.
+
+## Pendientes antes de vender
+
+1. Confirmar y grabar el contenido de los siete cursos; validar temario, duración, módulos, alcance y requisitos que venían en el catálogo. No hay videos en este código.
+2. Confirmar que el correo de soporte existe y que se puede cumplir el plazo. El vendedor revisa el panel de Wompi y entrega el acceso manualmente.
+3. El `Set` del webhook no persiste, el log se pierde al reiniciar y varias instancias no comparten deduplicación. Hace falta persistencia antes de escalar ventas.
+4. Revisar con un abogado el derecho de retracto y la reversión de pago de la Ley 1480 para contenido digital y la política de datos de la Ley 1581.
+5. Migrar desde Next 14.2.x a una versión con soporte de seguridad y repetir todas las pruebas.
+6. Cargar las cuatro llaves de producción en el hosting, configurar el webhook y volver a desplegar. Esta edición es local; no acredita una publicación ni un pago real.
+
+## Documentación consultada
+
+- [Tokenización de tarjetas](https://docs.wompi.co/docs/colombia/metodos-de-pago/)
+- [Tokens de aceptación](https://docs.wompi.co/docs/colombia/tokens-de-aceptacion/)
+- [Transacciones](https://docs.wompi.co/docs/colombia/transacciones/)
+- [Datos de prueba de sandbox](https://docs.wompi.co/docs/colombia/datos-de-prueba-en-sandbox/)
+- [NIST SP 811, factores de conversión](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8)
+- [NHTSA TireWise](https://www.nhtsa.gov/vehicle-safety/tires)
+- [NGK Spark Plug Installation](https://ngksparkplugs.com/en/resources/spark-plug-installation)

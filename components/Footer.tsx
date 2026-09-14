@@ -16,7 +16,7 @@ export function Footer() {
             <p className="mt-4 max-w-sm font-cuerpo text-sm leading-relaxed text-humo">
               Mantenimiento preventivo de moto y carro con instrumento en mano:
               intervalos, medidas y par de apriete. Soporte y entrega por un solo
-              correo, contestado por quien grabó los videos.
+              correo, atendido por el vendedor.
             </p>
             <p className="mt-4 font-dato text-sm text-torque">
               <a href={`mailto:${CORREO_CONTACTO}`} className="underline">
@@ -24,7 +24,7 @@ export function Footer() {
               </a>
             </p>
             <p className="mt-1 font-cuerpo text-xs text-humo">
-              Entrega del acceso en menos de {HORAS_DE_ENTREGA} horas, en días hábiles.
+              Contacto personal dentro de {HORAS_DE_ENTREGA} horas para coordinar la entrega.
             </p>
           </div>
 
@@ -46,9 +46,7 @@ export function Footer() {
               </p>
               <p>
                 No se garantizan resultados: el estado de cada vehículo, su uso y su
-                historia de mantenimiento son distintos. Los intervalos y las medidas
-                que publicamos son referencias de uso general; el manual del fabricante
-                es el que manda.
+                historia de mantenimiento son distintos. Las conversiones no fijan valores de servicio: cada especificación se consulta en el manual del fabricante.
               </p>
               <p>
                 Bosch, NGK, Motul, Yamaha y Toyota son marcas de sus respectivos dueños:

@@ -21,7 +21,7 @@ export function Torquimetro() {
     <figure className="relative bg-carter text-chapa">
       <div className="flex items-baseline justify-between gap-4 border-b-2 border-esmalteBajo/40 px-4 py-3 sm:px-6">
         <span className="font-stencil text-[0.7rem] uppercase leading-none tracking-[0.22em] text-torque">
-          Llave de torque · 20–210 N·m
+          Lectura de torque · ejemplo
         </span>
         <span className="hidden font-dato text-[0.7rem] uppercase tracking-[0.14em] text-humo sm:inline">
           Escala N·m
@@ -154,7 +154,7 @@ export function Torquimetro() {
             letterSpacing="2"
             fill="#E9EAE4"
           >
-            TUERCAS DE RUEDA
+            EJEMPLO DE LECTURA
           </text>
           <text
             x={X_CERO}
@@ -163,14 +163,14 @@ export function Torquimetro() {
             fontSize="15"
             fill="#9AA39C"
           >
-            Secuencia en estrella · torquímetro perpendicular · en frío
+            Objetivo ilustrativo · consulta el manual del vehículo
           </text>
         </svg>
       </div>
 
       <figcaption className="border-t-2 border-esmalteBajo/40 px-4 py-3 font-cuerpo text-sm leading-snug text-humo sm:px-6">
-        <span className="text-chapa">110 N·m es el valor típico de un carro liviano.</span>{" "}
-        El de tu vehículo está en el manual, y en la Rutina A aprendes a buscarlo y a
+        <span className="text-chapa">110 N·m es solo el ejemplo de esta escala.</span>{" "}
+        El par de cada unión está en el manual. En la Rutina A aprendes a buscarlo y a
         llegarle sin pasarte.
       </figcaption>
     </figure>
